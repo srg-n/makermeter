@@ -17,11 +17,75 @@
   interface Props {
     workerUrl: string;
     proxySecret: string;
+    profilesCount: number;
+    favoritesCount: number;
+    basketCount: number;
     onWorkerSettingsSaved: (savedUrl: string, savedSecret: string) => void;
     onOpenWorkerSetup: () => void;
+    onExportSettings: () => void;
+    onImportSettings: (file: File) => Promise<string>;
+    onResetSettings: () => Promise<void>;
   }
 
-  let { workerUrl, proxySecret, onWorkerSettingsSaved, onOpenWorkerSetup }: Props = $props();
+  let {
+    workerUrl,
+    proxySecret,
+    profilesCount,
+    favoritesCount,
+    basketCount,
+    onWorkerSettingsSaved,
+    onOpenWorkerSetup,
+    onExportSettings,
+    onImportSettings,
+    onResetSettings,
+  }: Props = $props();
+
+  let backupFileInput = $state<HTMLInputElement | null>(null);
+  let backupMsg = $state('');
+  let backupIsError = $state(false);
+  let importingBackup = $state(false);
+  let confirmReset = $state(false);
+  let resetting = $state(false);
+
+  function triggerBackupExport() {
+    onExportSettings();
+    backupIsError = false;
+    backupMsg = 'Tüm maliyet ayarları, makaralar, favoriler ve sepet JSON dosyası olarak indirildi.';
+  }
+
+  async function handleBackupFilePicked(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    importingBackup = true;
+    backupMsg = '';
+    backupIsError = false;
+    try {
+      backupMsg = await onImportSettings(file);
+    } catch (err) {
+      backupIsError = true;
+      backupMsg = err instanceof Error ? err.message : 'Yedek dosyası içe aktarılamadı.';
+    } finally {
+      importingBackup = false;
+    }
+  }
+
+  async function handleConfirmReset() {
+    resetting = true;
+    backupMsg = '';
+    backupIsError = false;
+    try {
+      await onResetSettings();
+      confirmReset = false;
+      backupMsg = 'Maliyet ayarları ve makara profilleri varsayılan değerlere sıfırlandı.';
+    } catch (err) {
+      backupIsError = true;
+      backupMsg = err instanceof Error ? err.message : 'Ayarlar sıfırlanamadı.';
+    } finally {
+      resetting = false;
+    }
+  }
 
   interface ApiEndpointDoc {
     id: string;
@@ -434,6 +498,93 @@
         </button>
       </div>
     </form>
+  </section>
+
+  <!-- Settings Backup: Export / Import JSON & Reset -->
+  <section class="rounded-xl border border-[#1E2229] bg-[#0A0B0D] p-5 space-y-4">
+    <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+      <div class="space-y-1">
+        <h2 class="font-display text-base font-semibold text-white">
+          Ayarları Yedekle ve Geri Yükle (JSON)
+        </h2>
+        <p class="text-xs text-[#8C95A6] leading-relaxed">
+          Filament fiyatları, elektrik/yazıcı değerleri, kâr marjı, favoriler ve sepetiniz tarayıcıda otomatik saklanır. Başka bir cihaza taşımak için JSON olarak dışa veya içe aktarabilirsiniz.
+        </p>
+        <p class="text-[11px] text-[#7C8594] font-mono tabular-nums">
+          Kayıtlı veri: {profilesCount} makara · {favoritesCount} favori · {basketCount} sepet öğesi · Worker URL ve X-Proxy-Secret dahil (yedek dosyasını gizli tutun)
+        </p>
+      </div>
+    </div>
+
+    <input
+      bind:this={backupFileInput}
+      type="file"
+      accept=".json,application/json"
+      onchange={handleBackupFilePicked}
+      class="hidden"
+    />
+
+    {#if backupMsg}
+      <div
+        class="p-3 rounded-lg border text-xs {backupIsError
+          ? 'border-red-500/40 bg-red-500/10 text-red-200'
+          : 'border-[#00AE42]/50 bg-[#00AE42]/10 text-[#D5F7E1]'}"
+      >
+        {backupMsg}
+      </div>
+    {/if}
+
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2.5">
+        <button
+          type="button"
+          onclick={triggerBackupExport}
+          class="min-h-[42px] px-4 rounded-lg bg-[#00AE42] hover:bg-[#00C24A] text-black text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+        >
+          <Icon name="download" size={15} />
+          <span>Ayarları Dışa Aktar (.json)</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={importingBackup}
+          onclick={() => backupFileInput?.click()}
+          class="min-h-[42px] px-4 rounded-lg border border-[#1E2229] bg-black hover:border-[#00AE42] disabled:opacity-50 text-white text-xs sm:text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+        >
+          <Icon name="upload" size={15} />
+          <span>{importingBackup ? 'İçe Aktarılıyor...' : 'Yedek İçe Aktar (.json)'}</span>
+        </button>
+      </div>
+
+      <div class="flex items-center gap-2">
+        {#if confirmReset}
+          <span class="text-xs text-[#8C95A6]">Emin misiniz?</span>
+          <button
+            type="button"
+            disabled={resetting}
+            onclick={handleConfirmReset}
+            class="min-h-[38px] px-3 rounded-lg border border-red-500/50 bg-red-500/15 hover:bg-red-500/25 text-red-200 text-xs font-semibold cursor-pointer"
+          >
+            {resetting ? 'Sıfırlanıyor...' : 'Evet, Sıfırla'}
+          </button>
+          <button
+            type="button"
+            onclick={() => (confirmReset = false)}
+            class="min-h-[38px] px-3 rounded-lg border border-[#1E2229] text-xs text-[#8C95A6] hover:text-white cursor-pointer"
+          >
+            Vazgeç
+          </button>
+        {:else}
+          <button
+            type="button"
+            onclick={() => (confirmReset = true)}
+            class="min-h-[38px] px-3 rounded-lg border border-[#1E2229] hover:border-red-500/40 text-xs text-[#8C95A6] hover:text-red-300 cursor-pointer"
+          >
+            Varsayılanlara Sıfırla
+          </button>
+        {/if}
+      </div>
+    </div>
   </section>
 
   <!-- Live REST API Tester -->

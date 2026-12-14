@@ -12,7 +12,16 @@
   import WorkerSetupModal from './components/WorkerSetupModal.svelte';
   import { api, type CategoriesResponse } from './lib/api.ts';
   import { calculatePrintCost, CURRENCY_SYMBOLS } from './lib/costEngine.ts';
-  import { getSavedProxySecret, getSavedWorkerUrl } from './lib/localStore.ts';
+  import {
+    buildSettingsBackup,
+    getSavedProxySecret,
+    getSavedWorkerUrl,
+    isUsingRemoteWorker,
+    localStore,
+    parseAndSanitizeBackup,
+    saveProxySecret,
+    saveWorkerUrl,
+  } from './lib/localStore.ts';
   import type {
     BasketItem,
     CostConfig,
@@ -92,9 +101,12 @@
   let models = $state<MakerModel[]>([]);
   let totalFound = $state(0);
   let offset = $state(0);
+  let hasMore = $state(false);
   let loading = $state(true);
   let loadingMore = $state(false);
   let searchError = $state('');
+  let loadMoreSentinel = $state<HTMLDivElement | null>(null);
+  let searchSeq = 0;
 
   const quickTags = ['Gridfinity', 'Organizer', 'Bambu A1', 'Phone Stand', 'Keychain', 'Planter'];
 
@@ -190,10 +202,12 @@
     return list;
   });
 
-  // Debounced SQLite persistence for config & active spool price
+  // Immediate localStorage persistence (+ debounced HTTP sync for local SQLite server)
   let configTimer: ReturnType<typeof setTimeout> | null = null;
   function handleConfigChange(patch: Partial<CostConfig>) {
     config = { ...config, ...patch };
+    localStore.updateConfig(config);
+    if (isUsingRemoteWorker()) return;
     if (configTimer) clearTimeout(configTimer);
     configTimer = setTimeout(() => {
       api.updateConfig(config).catch(() => {});
@@ -203,16 +217,84 @@
   let profilePriceTimer: ReturnType<typeof setTimeout> | null = null;
   function handleProfilePriceChange(profileId: number, pricePerKgTry: number) {
     profiles = profiles.map((p) => (p.id === profileId ? { ...p, pricePerKgTry } : p));
+    if (isUsingRemoteWorker()) {
+      localStore.updateProfile(profileId, { pricePerKgTry });
+      return;
+    }
     if (profilePriceTimer) clearTimeout(profilePriceTimer);
     profilePriceTimer = setTimeout(() => {
       api.updateProfile(profileId, { pricePerKgTry }).catch(() => {});
     }, 300);
   }
 
+  function handleExportSettings() {
+    const payload = buildSettingsBackup({
+      config,
+      profiles,
+      favorites,
+      basket,
+      workerUrl,
+      proxySecret,
+    });
+    const json = JSON.stringify(payload, null, 2);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `makermetre-ayarlar-${dateTag}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleImportSettings(file: File): Promise<string> {
+    if (file.size > 2_000_000) {
+      throw new Error('Yedek dosyası çok büyük (en fazla 2 MB desteklenir).');
+    }
+    const text = await file.text();
+    const sanitized = parseAndSanitizeBackup(text);
+
+    let workerUpdated = false;
+    if (sanitized.workerUrl) {
+      workerUrl = saveWorkerUrl(sanitized.workerUrl);
+      workerUpdated = true;
+    }
+    if (sanitized.proxySecret) {
+      proxySecret = saveProxySecret(sanitized.proxySecret);
+      workerUpdated = true;
+    }
+
+    const restored = await api.importSettingsBackup(sanitized);
+    config = restored.config;
+    profiles = restored.profiles;
+    favorites = restored.favorites;
+    basket = restored.basket;
+
+    if (workerUpdated) {
+      runSearch(true);
+    }
+
+    const extra = workerUpdated ? ', Worker ayarları' : '';
+    return `Yedek yüklendi · ${restored.profiles.length} makara, ${restored.favorites.length} favori, ${restored.basket.length} sepet öğesi${extra}.`;
+  }
+
+  async function handleResetSettings() {
+    const reset = await api.resetCostSettings();
+    config = reset.config;
+    profiles = reset.profiles;
+  }
+
   async function runSearch(reset = true) {
+    if (!reset && (loading || loadingMore || !hasMore)) return;
+
+    const seq = ++searchSeq;
     if (reset) {
       loading = true;
+      loadingMore = false;
       offset = 0;
+      hasMore = false;
     } else {
       loadingMore = true;
     }
@@ -230,32 +312,63 @@
     try {
       const hasNarrowFilters =
         Boolean(printer || nozzle || maxGrams || maxMinutes || maxCost) || multicolor !== 'all';
+      const pageLimit = hasNarrowFilters ? 24 : 16;
       const res = await api.searchModels({
         q: activeQuery,
         category,
         orderBy: remoteOrder,
         sort: remoteOrder,
-        limit: hasNarrowFilters ? 24 : 16,
+        limit: pageLimit,
         offset: reset ? 0 : offset,
       });
+
+      // Ignore stale responses if a newer search started while waiting
+      if (seq !== searchSeq) return;
+
       totalFound = res.total;
       if (reset) {
         models = res.hits;
         offset = res.hits.length;
         lastSearchedFilterSignature = currentFilterSignature;
+        hasMore = res.hits.length > 0 && offset < res.total;
       } else {
         const existingIds = new Set(models.map((m) => m.id));
         const uniqueNext = res.hits.filter((h) => !existingIds.has(h.id));
         models = [...models, ...uniqueNext];
         offset += res.hits.length;
+        hasMore = res.hits.length > 0 && uniqueNext.length > 0 && offset < res.total;
       }
     } catch (err) {
+      if (seq !== searchSeq) return;
       searchError = err instanceof Error ? err.message : 'MakerWorld verileri alınamadı.';
     } finally {
-      loading = false;
-      loadingMore = false;
+      if (seq === searchSeq) {
+        loading = false;
+        loadingMore = false;
+      }
     }
   }
+
+  // Infinite scroll: automatically fetch next page when sentinel approaches viewport
+  $effect(() => {
+    const el = loadMoreSentinel;
+    if (!el || activeTab !== 'discover' || !hasMore || loading || loadingMore || Boolean(searchError)) {
+      return;
+    }
+    if (typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          runSearch(false);
+        }
+      },
+      { rootMargin: '450px 0px' }
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
 
   function submitSearch(e?: SubmitEvent) {
     e?.preventDefault();
@@ -478,6 +591,8 @@
           onProfilePriceChange={handleProfilePriceChange}
           onOpenProfilesTab={() => (activeTab = 'profiles')}
           onOpenWorkerSetup={() => (workerSetupOpen = true)}
+          onExportSettings={handleExportSettings}
+          onImportSettings={handleImportSettings}
         />
       </aside>
     {/if}
@@ -846,22 +961,36 @@
               {/each}
             </div>
 
-            <!-- Load More Pagination -->
-            {#if models.length < totalFound}
-              <div class="pt-4 pb-6 flex justify-center">
+            <!-- Infinite Scroll Sentinel & Loading State -->
+            {#if loadingMore}
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-4 pt-4">
+                {#each Array(4) as _, idx (idx)}
+                  <div class="rounded-xl border border-[#1E2229] bg-[#0A0B0D] overflow-hidden animate-pulse">
+                    <div class="aspect-[4/3] bg-[#111317]"></div>
+                    <div class="p-4 space-y-3">
+                      <div class="h-4 w-3/4 rounded bg-[#16191F]"></div>
+                      <div class="h-3 w-1/2 rounded bg-[#111317]"></div>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+              <p class="pt-4 pb-6 text-center text-xs text-[#7C8594]">
+                Yeni modeller ve gramajlar yükleniyor...
+              </p>
+            {:else if hasMore}
+              <div bind:this={loadMoreSentinel} class="pt-4 pb-8 flex flex-col items-center gap-2">
                 <button
                   type="button"
                   onclick={() => runSearch(false)}
-                  disabled={loadingMore}
-                  class="min-h-[44px] px-6 py-2.5 rounded-xl border border-[#1E2229] bg-[#0A0B0D] hover:border-[#00AE42] hover:text-white disabled:opacity-50 text-sm font-medium text-[#B4BCC8] transition-colors inline-flex items-center gap-2 cursor-pointer"
+                  class="min-h-[40px] px-5 rounded-xl border border-[#1E2229] bg-[#0A0B0D] hover:border-[#00AE42] hover:text-white text-xs font-medium text-[#8C95A6] transition-colors cursor-pointer"
                 >
-                  {#if loadingMore}
-                    <span>Yeni modeller ve gramajlar yükleniyor...</span>
-                  {:else}
-                    <span>Daha Fazla Model Yükle</span>
-                  {/if}
+                  {searchError ? 'Tekrar Yüklemeyi Dene' : 'Daha Fazla Model Yükle'}
                 </button>
               </div>
+            {:else if models.length > 0}
+              <p class="pt-4 pb-8 text-center text-xs text-[#5D6676]">
+                Tüm sonuçlar yüklendi
+              </p>
             {/if}
           {/if}
         </div>
@@ -891,8 +1020,14 @@
         <ApiExplorerView
           {workerUrl}
           {proxySecret}
+          profilesCount={profiles.length}
+          favoritesCount={favorites.length}
+          basketCount={totalBasketQty}
           onWorkerSettingsSaved={handleWorkerConnected}
           onOpenWorkerSetup={() => (workerSetupOpen = true)}
+          onExportSettings={handleExportSettings}
+          onImportSettings={handleImportSettings}
+          onResetSettings={handleResetSettings}
         />
       {/if}
     </main>
@@ -922,6 +1057,8 @@
             mobileStudioOpen = false;
             workerSetupOpen = true;
           }}
+          onExportSettings={handleExportSettings}
+          onImportSettings={handleImportSettings}
           mobileClose={() => (mobileStudioOpen = false)}
         />
       </div>

@@ -12,6 +12,8 @@
     onProfilePriceChange: (profileId: number, pricePerKgTry: number) => void;
     onOpenProfilesTab: () => void;
     onOpenWorkerSetup: () => void;
+    onExportSettings: () => void;
+    onImportSettings: (file: File) => Promise<string>;
     mobileClose?: () => void;
   }
 
@@ -24,8 +26,41 @@
     onProfilePriceChange,
     onOpenProfilesTab,
     onOpenWorkerSetup,
+    onExportSettings,
+    onImportSettings,
     mobileClose,
   }: Props = $props();
+
+  let fileInputEl = $state<HTMLInputElement | null>(null);
+  let transferMsg = $state('');
+  let transferIsError = $state(false);
+  let importing = $state(false);
+
+  async function handleFilePicked(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    importing = true;
+    transferMsg = '';
+    transferIsError = false;
+    try {
+      transferMsg = await onImportSettings(file);
+    } catch (err) {
+      transferIsError = true;
+      transferMsg = err instanceof Error ? err.message : 'Yedek dosyası okunamadı.';
+    } finally {
+      importing = false;
+      setTimeout(() => (transferMsg = ''), 4500);
+    }
+  }
+
+  function triggerExport() {
+    onExportSettings();
+    transferIsError = false;
+    transferMsg = 'Ayarlar JSON olarak indirildi.';
+    setTimeout(() => (transferMsg = ''), 3500);
+  }
 
   const isRemoteWorker = $derived(Boolean(workerUrl && workerUrl !== 'local'));
 
@@ -94,7 +129,7 @@
   <div class="px-5 py-4 border-b border-[#1E2229] flex items-center justify-between gap-2">
     <div>
       <h2 class="font-display text-base font-semibold text-white">Maliyet Stüdyosu</h2>
-      <p class="text-xs text-[#7C8594] mt-0.5">Değişiklikler tüm modellere anlık yansır</p>
+      <p class="text-xs text-[#7C8594] mt-0.5">Ayarlar tarayıcıda otomatik kaydedilir</p>
     </div>
     {#if mobileClose}
       <button
@@ -401,7 +436,42 @@
         </span>
       </div>
     </div>
-    <div class="mt-3 pt-2.5 border-t border-[#1E2229] flex items-center justify-between gap-2 text-[11px]">
+    <!-- Export / Import Backup Row -->
+    <div class="mt-3 pt-2.5 border-t border-[#1E2229] space-y-2">
+      <input
+        bind:this={fileInputEl}
+        type="file"
+        accept=".json,application/json"
+        onchange={handleFilePicked}
+        class="hidden"
+      />
+      <div class="grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onclick={triggerExport}
+          class="min-h-[34px] px-2.5 rounded-md border border-[#1E2229] bg-[#0A0B0D] hover:border-[#2B313B] text-[11px] font-medium text-[#B4BCC8] hover:text-white inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+        >
+          <Icon name="download" size={13} />
+          <span>Dışa Aktar</span>
+        </button>
+        <button
+          type="button"
+          disabled={importing}
+          onclick={() => fileInputEl?.click()}
+          class="min-h-[34px] px-2.5 rounded-md border border-[#1E2229] bg-[#0A0B0D] hover:border-[#2B313B] disabled:opacity-50 text-[11px] font-medium text-[#B4BCC8] hover:text-white inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+        >
+          <Icon name="upload" size={13} />
+          <span>{importing ? 'Yükleniyor...' : 'İçe Aktar'}</span>
+        </button>
+      </div>
+      {#if transferMsg}
+        <p class="text-[11px] leading-snug {transferIsError ? 'text-red-300' : 'text-[#00AE42]'}">
+          {transferMsg}
+        </p>
+      {/if}
+    </div>
+
+    <div class="mt-2.5 pt-2.5 border-t border-[#1E2229] flex items-center justify-between gap-2 text-[11px]">
       <span class="text-[#7C8594] truncate" title={workerUrl || 'Worker ayarlanmadı'}>
         Worker: <span class="font-mono text-[#B4BCC8]">{workerDisplayLabel}</span>{#if isRemoteWorker}
           <span aria-hidden="true"> · </span><span class={proxySecret ? 'text-[#00AE42]' : 'text-[#7C8594]'}>{proxySecret ? 'Şifreli' : 'Şifresiz'}</span>

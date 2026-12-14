@@ -342,4 +342,273 @@ export const localStore = {
     writeJson(KEYS.basket, []);
     return { cleared: true };
   },
+
+  replaceAll(payload: {
+    config: CostConfig;
+    profiles: FilamentProfile[];
+    favorites: FavoriteItem[];
+    basket: BasketItem[];
+  }): {
+    config: CostConfig;
+    profiles: FilamentProfile[];
+    favorites: FavoriteItem[];
+    basket: BasketItem[];
+  } {
+    writeJson(KEYS.profiles, payload.profiles);
+    writeJson(KEYS.config, payload.config);
+    writeJson(KEYS.favorites, payload.favorites);
+    writeJson(KEYS.basket, payload.basket);
+    return {
+      config: this.getConfig(),
+      profiles: this.getProfiles(),
+      favorites: this.getFavorites(),
+      basket: this.getBasket(),
+    };
+  },
+
+  resetDefaults(): { config: CostConfig; profiles: FilamentProfile[] } {
+    const freshProfiles = DEFAULT_PROFILES.map((p) => ({ ...p }));
+    const freshConfig: CostConfig = {
+      ...DEFAULT_CONFIG,
+      updatedAt: new Date().toISOString(),
+    };
+    writeJson(KEYS.profiles, freshProfiles);
+    writeJson(KEYS.config, freshConfig);
+    return { config: freshConfig, profiles: freshProfiles };
+  },
 };
+
+export interface SettingsBackupPayload {
+  app: 'MakerMetre';
+  version: 1;
+  exportedAt: string;
+  config: CostConfig;
+  profiles: FilamentProfile[];
+  favorites: FavoriteItem[];
+  basket: BasketItem[];
+  workerUrl?: string;
+  proxySecret?: string;
+}
+
+function clampNum(val: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function cleanStr(val: unknown, maxLen: number, fallback = ''): string {
+  if (typeof val !== 'string') return fallback;
+  return val.trim().slice(0, maxLen);
+}
+
+export function buildSettingsBackup(input: {
+  config: CostConfig;
+  profiles: FilamentProfile[];
+  favorites: FavoriteItem[];
+  basket: BasketItem[];
+  workerUrl?: string;
+  proxySecret?: string;
+}): SettingsBackupPayload {
+  const payload: SettingsBackupPayload = {
+    app: 'MakerMetre',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    config: { ...input.config },
+    profiles: input.profiles.map((p) => ({ ...p })),
+    favorites: input.favorites.map((f) => ({ ...f })),
+    basket: input.basket.map((b) => ({ ...b })),
+  };
+  if (input.workerUrl && input.workerUrl !== LOCAL_BACKEND_SENTINEL) {
+    payload.workerUrl = input.workerUrl;
+  }
+  const cleanSecret = (input.proxySecret ?? '').trim();
+  if (cleanSecret) {
+    payload.proxySecret = cleanSecret;
+  }
+  return payload;
+}
+
+export function parseAndSanitizeBackup(rawText: string): SettingsBackupPayload {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    throw new Error('Seçilen dosya boş.');
+  }
+  if (rawText.length > 2_000_000) {
+    throw new Error('Yedek dosyası çok büyük (en fazla 2 MB desteklenir).');
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('Geçersiz JSON dosyası. Lütfen MakerMetre yedek dosyası seçin.');
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Yedek dosyası biçimi tanınmadı.');
+  }
+
+  const root = parsed as Record<string, unknown>;
+  if (!root.config && !Array.isArray(root.profiles)) {
+    throw new Error('Dosyada geçerli MakerMetre ayar veya makara verisi bulunamadı.');
+  }
+
+  // Sanitize profiles
+  const rawProfiles = Array.isArray(root.profiles) ? root.profiles.slice(0, 100) : [];
+  const idMap = new Map<number, number>();
+  const sanitizedProfiles: FilamentProfile[] = [];
+
+  for (const item of rawProfiles) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const name = cleanStr(obj.name, 80);
+    if (!name) continue;
+    const newId = sanitizedProfiles.length + 1;
+    const origId = Number(obj.id);
+    if (Number.isInteger(origId) && origId > 0) {
+      idMap.set(origId, newId);
+    }
+    sanitizedProfiles.push({
+      id: newId,
+      name,
+      material: cleanStr(obj.material, 32, 'PLA').toUpperCase() || 'PLA',
+      brand: cleanStr(obj.brand, 60),
+      colorHex:
+        typeof obj.colorHex === 'string' && /^#[0-9a-fA-F]{6}$/.test(obj.colorHex)
+          ? obj.colorHex
+          : '#00AE42',
+      pricePerKgTry: clampNum(obj.pricePerKgTry, 650, 0, 100_000),
+      spoolWeightG: clampNum(obj.spoolWeightG, 1000, 50, 50_000),
+      isDefault: Boolean(obj.isDefault),
+      createdAt: cleanStr(obj.createdAt, 40) || new Date().toISOString(),
+    });
+  }
+
+  const finalProfiles =
+    sanitizedProfiles.length > 0
+      ? sanitizedProfiles
+      : DEFAULT_PROFILES.map((p) => ({ ...p }));
+
+  if (!finalProfiles.some((p) => p.isDefault)) {
+    finalProfiles[0].isDefault = true;
+  }
+
+  // Sanitize config
+  const rawCfg =
+    root.config && typeof root.config === 'object' && !Array.isArray(root.config)
+      ? (root.config as Record<string, unknown>)
+      : {};
+  const rawCurrency = cleanStr(rawCfg.currency, 8).toUpperCase();
+  const currency =
+    rawCurrency === 'USD' || rawCurrency === 'EUR' || rawCurrency === 'TRY'
+      ? rawCurrency
+      : DEFAULT_CONFIG.currency;
+
+  const rawActiveId = Number(rawCfg.activeProfileId);
+  const mappedActiveId =
+    (Number.isInteger(rawActiveId) ? idMap.get(rawActiveId) : undefined) ??
+    finalProfiles.find((p) => p.isDefault)?.id ??
+    finalProfiles[0].id;
+
+  const finalConfig: CostConfig = {
+    id: 1,
+    electricityPriceKwh: clampNum(rawCfg.electricityPriceKwh, DEFAULT_CONFIG.electricityPriceKwh, 0, 1000),
+    printerPowerWatts: clampNum(rawCfg.printerPowerWatts, DEFAULT_CONFIG.printerPowerWatts, 0, 10_000),
+    wastePercent: clampNum(rawCfg.wastePercent, DEFAULT_CONFIG.wastePercent, 0, 200),
+    hourlyWearTry: clampNum(rawCfg.hourlyWearTry, DEFAULT_CONFIG.hourlyWearTry, 0, 10_000),
+    profitMarginPercent: clampNum(rawCfg.profitMarginPercent, DEFAULT_CONFIG.profitMarginPercent, 0, 2000),
+    currency,
+    usdRate: clampNum(rawCfg.usdRate, DEFAULT_CONFIG.usdRate, 1, 10_000),
+    eurRate: clampNum(rawCfg.eurRate, DEFAULT_CONFIG.eurRate, 1, 10_000),
+    activeProfileId: mappedActiveId,
+    autoMatchMaterial:
+      typeof rawCfg.autoMatchMaterial === 'boolean'
+        ? rawCfg.autoMatchMaterial
+        : DEFAULT_CONFIG.autoMatchMaterial,
+    updatedAt: new Date().toISOString(),
+  };
+
+  // Sanitize favorites
+  const rawFavs = Array.isArray(root.favorites) ? root.favorites.slice(0, 500) : [];
+  const seenFavModels = new Set<number>();
+  const finalFavorites: FavoriteItem[] = [];
+  for (const item of rawFavs) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const modelId = Math.floor(Number(obj.modelId));
+    if (!Number.isInteger(modelId) || modelId <= 0 || seenFavModels.has(modelId)) continue;
+    seenFavModels.add(modelId);
+    finalFavorites.push({
+      id: finalFavorites.length + 1,
+      modelId,
+      profileId:
+        obj.profileId != null && Number.isInteger(Number(obj.profileId))
+          ? Number(obj.profileId)
+          : null,
+      title: cleanStr(obj.title, 200, `Model #${modelId}`),
+      slug: cleanStr(obj.slug, 200),
+      cover: cleanStr(obj.cover, 500),
+      creatorName: cleanStr(obj.creatorName, 120),
+      weightG: clampNum(obj.weightG, 0, 0, 100_000),
+      printSeconds: clampNum(obj.printSeconds, 0, 0, 10_000_000),
+      filamentsJson: cleanStr(obj.filamentsJson, 10_000, '[]') || '[]',
+      notes: cleanStr(obj.notes, 500),
+      createdAt: cleanStr(obj.createdAt, 40) || new Date().toISOString(),
+    });
+  }
+
+  // Sanitize basket
+  const rawBasket = Array.isArray(root.basket) ? root.basket.slice(0, 500) : [];
+  const finalBasket: BasketItem[] = [];
+  for (const item of rawBasket) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const modelId = Math.floor(Number(obj.modelId));
+    if (!Number.isInteger(modelId) || modelId <= 0) continue;
+    finalBasket.push({
+      id: Date.now() + finalBasket.length + 1,
+      modelId,
+      profileId:
+        obj.profileId != null && Number.isInteger(Number(obj.profileId))
+          ? Number(obj.profileId)
+          : null,
+      profileTitle: cleanStr(obj.profileTitle, 160),
+      title: cleanStr(obj.title, 200, `Model #${modelId}`),
+      slug: cleanStr(obj.slug, 200),
+      cover: cleanStr(obj.cover, 500),
+      weightG: clampNum(obj.weightG, 0, 0, 100_000),
+      printSeconds: clampNum(obj.printSeconds, 0, 0, 10_000_000),
+      filamentsJson: cleanStr(obj.filamentsJson, 10_000, '[]') || '[]',
+      quantity: Math.floor(clampNum(obj.quantity, 1, 1, 999)),
+      createdAt: cleanStr(obj.createdAt, 40) || new Date().toISOString(),
+    });
+  }
+
+  let safeWorkerUrl: string | undefined;
+  if (typeof root.workerUrl === 'string' && root.workerUrl.trim()) {
+    try {
+      const normalized = normalizeWorkerUrl(root.workerUrl);
+      if (normalized && normalized !== LOCAL_BACKEND_SENTINEL) {
+        safeWorkerUrl = normalized;
+      }
+    } catch {
+      // ignore unsafe or malformed workerUrl in imported file
+    }
+  }
+
+  const safeProxySecret =
+    typeof root.proxySecret === 'string' && root.proxySecret.trim()
+      ? cleanStr(root.proxySecret, 256)
+      : undefined;
+
+  return {
+    app: 'MakerMetre',
+    version: 1,
+    exportedAt: cleanStr(root.exportedAt, 40) || new Date().toISOString(),
+    config: finalConfig,
+    profiles: finalProfiles,
+    favorites: finalFavorites,
+    basket: finalBasket,
+    ...(safeWorkerUrl ? { workerUrl: safeWorkerUrl } : {}),
+    ...(safeProxySecret ? { proxySecret: safeProxySecret } : {}),
+  };
+}

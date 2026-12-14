@@ -6,6 +6,7 @@ import {
   LOCAL_BACKEND_SENTINEL,
   localStore,
   normalizeWorkerUrl,
+  type SettingsBackupPayload,
 } from './localStore.ts';
 import type {
   BasketItem,
@@ -379,5 +380,134 @@ export const api = {
   async clearBasket(): Promise<{ cleared: boolean }> {
     if (isUsingRemoteWorker()) return localStore.clearBasket();
     return requestJson('/api/v1/basket', { method: 'DELETE' });
+  },
+
+  async importSettingsBackup(payload: SettingsBackupPayload): Promise<{
+    config: CostConfig;
+    profiles: FilamentProfile[];
+    favorites: FavoriteItem[];
+    basket: BasketItem[];
+  }> {
+    if (isUsingRemoteWorker()) {
+      return localStore.replaceAll(payload);
+    }
+
+    // Mirror into browser localStorage too so switching to Cloudflare Worker later preserves settings
+    localStore.replaceAll(payload);
+
+    // Sync profiles into local SQLite
+    const existingProfilesRes = await this.getProfiles();
+    const existingIds = existingProfilesRes.profiles.map((p) => p.id);
+    const idMap = new Map<number, number>();
+
+    for (const prof of payload.profiles) {
+      const created = await this.createProfile({
+        name: prof.name,
+        material: prof.material,
+        brand: prof.brand,
+        colorHex: prof.colorHex,
+        pricePerKgTry: prof.pricePerKgTry,
+        spoolWeightG: prof.spoolWeightG,
+        isDefault: prof.isDefault,
+      });
+      idMap.set(prof.id, created.id);
+    }
+
+    for (const oldId of existingIds) {
+      await this.deleteProfile(oldId).catch(() => {});
+    }
+
+    const mappedActiveId =
+      idMap.get(payload.config.activeProfileId) ??
+      Array.from(idMap.values())[0] ??
+      payload.config.activeProfileId;
+
+    await this.updateConfig({
+      ...payload.config,
+      activeProfileId: mappedActiveId,
+    });
+
+    // Sync favorites
+    const existingFavs = await this.getFavorites();
+    for (const fav of existingFavs.favorites) {
+      await this.removeFavorite(fav.modelId).catch(() => {});
+    }
+    for (const fav of payload.favorites) {
+      await this.addFavorite({
+        modelId: fav.modelId,
+        profileId: fav.profileId,
+        title: fav.title,
+        slug: fav.slug,
+        cover: fav.cover,
+        creatorName: fav.creatorName,
+        weightG: fav.weightG,
+        printSeconds: fav.printSeconds,
+        filamentsJson: fav.filamentsJson,
+        notes: fav.notes,
+      }).catch(() => {});
+    }
+
+    // Sync basket
+    await this.clearBasket().catch(() => {});
+    for (const item of payload.basket) {
+      await this.addToBasket({
+        modelId: item.modelId,
+        profileId: item.profileId,
+        profileTitle: item.profileTitle,
+        title: item.title,
+        slug: item.slug,
+        cover: item.cover,
+        weightG: item.weightG,
+        printSeconds: item.printSeconds,
+        filamentsJson: item.filamentsJson,
+        quantity: item.quantity,
+      }).catch(() => {});
+    }
+
+    const [cfgRes, profRes, favRes, bskRes] = await Promise.all([
+      this.getConfig(),
+      this.getProfiles(),
+      this.getFavorites(),
+      this.getBasket(),
+    ]);
+    return {
+      config: cfgRes,
+      profiles: profRes.profiles,
+      favorites: favRes.favorites,
+      basket: bskRes.items,
+    };
+  },
+
+  async resetCostSettings(): Promise<{ config: CostConfig; profiles: FilamentProfile[] }> {
+    const defaults = localStore.resetDefaults();
+    if (isUsingRemoteWorker()) {
+      return defaults;
+    }
+
+    const existingProfilesRes = await this.getProfiles();
+    const existingIds = existingProfilesRes.profiles.map((p) => p.id);
+    let defaultCreatedId = 1;
+    for (const prof of defaults.profiles) {
+      const created = await this.createProfile({
+        name: prof.name,
+        material: prof.material,
+        brand: prof.brand,
+        colorHex: prof.colorHex,
+        pricePerKgTry: prof.pricePerKgTry,
+        spoolWeightG: prof.spoolWeightG,
+        isDefault: prof.isDefault,
+      });
+      if (prof.isDefault) defaultCreatedId = created.id;
+    }
+    for (const oldId of existingIds) {
+      await this.deleteProfile(oldId).catch(() => {});
+    }
+
+    const updatedCfg = await this.updateConfig({
+      ...defaults.config,
+      activeProfileId: defaultCreatedId,
+    });
+    const profRes = await this.getProfiles();
+    return { config: updatedCfg, profiles: profRes.profiles };
   },
 };
