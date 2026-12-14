@@ -18,9 +18,10 @@
     favorites: FavoriteItem[];
     config: CostConfig;
     profiles: FilamentProfile[];
+    basketModelIds: Set<number>;
     onOpenModelById: (modelId: number) => void;
     onRemoveFavorite: (modelId: number) => void;
-    onAddFavoriteToBasket: (fav: FavoriteItem) => void;
+    onToggleFavoriteBasket: (fav: FavoriteItem) => void;
     onGoDiscover: () => void;
   }
 
@@ -28,9 +29,10 @@
     favorites,
     config,
     profiles,
+    basketModelIds,
     onOpenModelById,
     onRemoveFavorite,
-    onAddFavoriteToBasket,
+    onToggleFavoriteBasket,
     onGoDiscover,
   }: Props = $props();
 
@@ -88,7 +90,8 @@
           config,
           profiles,
         })}
-        <article class="rounded-xl border border-[#1E2229] bg-[#0A0B0D] overflow-hidden flex flex-col">
+        {@const inBasket = basketModelIds.has(fav.modelId)}
+        <article class="rounded-xl border bg-[#0A0B0D] overflow-hidden flex flex-col transition-colors {inBasket ? 'border-[#00AE42]/50' : 'border-[#1E2229]'}">
           <div
             role="button"
             tabindex="0"
@@ -149,11 +152,15 @@
             <div class="mt-auto pt-2 flex items-center gap-2">
               <button
                 type="button"
-                onclick={() => onAddFavoriteToBasket(fav)}
-                class="flex-1 min-h-[40px] px-3 rounded-lg border border-[#1E2229] bg-[#111317] hover:border-[#00AE42]/60 text-xs font-medium text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                onclick={() => onToggleFavoriteBasket(fav)}
+                aria-pressed={inBasket}
+                title={inBasket ? 'Sepetten çıkarmak için tıklayın' : 'Baskı sepetine ekle'}
+                class="flex-1 min-h-[40px] px-3 rounded-lg border text-xs transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer {inBasket
+                  ? 'border-[#00AE42] bg-[#00AE42] hover:bg-[#00C24A] text-black font-semibold'
+                  : 'border-[#1E2229] bg-[#111317] hover:border-[#00AE42]/60 text-white font-medium'}"
               >
-                <Icon name="plus" size={14} />
-                <span>Sepete Ekle</span>
+                <Icon name={inBasket ? 'check' : 'plus'} size={14} />
+                <span>{inBasket ? 'Sepette' : 'Sepete Ekle'}</span>
               </button>
               <button
                 type="button"

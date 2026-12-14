@@ -111,6 +111,7 @@
   const quickTags = ['Gridfinity', 'Organizer', 'Bambu A1', 'Phone Stand', 'Keychain', 'Planter'];
 
   const favoriteIds = $derived(new Set(favorites.map((f) => f.modelId)));
+  const basketModelIds = $derived(new Set(basket.map((b) => b.modelId)));
   const totalBasketQty = $derived(basket.reduce((acc, b) => acc + b.quantity, 0));
 
   const activeProfile = $derived(
@@ -465,7 +466,26 @@
     basket = refreshed.items;
   }
 
-  async function addFavoriteToBasket(fav: FavoriteItem) {
+  async function removeModelFromBasket(modelId: number) {
+    const matching = basket.filter((b) => b.modelId === modelId);
+    if (matching.length === 0) return;
+    basket = basket.filter((b) => b.modelId !== modelId);
+    await Promise.all(matching.map((item) => api.removeBasketItem(item.id).catch(() => {})));
+  }
+
+  async function toggleModelInBasket(model: MakerModel) {
+    if (basketModelIds.has(model.id)) {
+      await removeModelFromBasket(model.id);
+    } else {
+      await addModelToBasket(model);
+    }
+  }
+
+  async function toggleFavoriteInBasket(fav: FavoriteItem) {
+    if (basketModelIds.has(fav.modelId)) {
+      await removeModelFromBasket(fav.modelId);
+      return;
+    }
     await api.addToBasket({
       modelId: fav.modelId,
       profileId: fav.profileId,
@@ -479,7 +499,6 @@
     });
     const refreshed = await api.getBasket();
     basket = refreshed.items;
-    basketOpen = true;
   }
 
   async function openModelById(modelId: number) {
@@ -954,9 +973,10 @@
                   {config}
                   {profiles}
                   isFavorite={favoriteIds.has(model.id)}
+                  isInBasket={basketModelIds.has(model.id)}
                   onOpenDetail={(m) => (selectedModel = m)}
                   onToggleFavorite={(m) => toggleFavorite(m)}
-                  onAddToBasket={(m) => addModelToBasket(m)}
+                  onToggleBasket={(m) => toggleModelInBasket(m)}
                 />
               {/each}
             </div>
@@ -1008,12 +1028,13 @@
           {favorites}
           {config}
           {profiles}
+          {basketModelIds}
           onOpenModelById={openModelById}
           onRemoveFavorite={async (modelId) => {
             favorites = favorites.filter((f) => f.modelId !== modelId);
             await api.removeFavorite(modelId).catch(() => {});
           }}
-          onAddFavoriteToBasket={addFavoriteToBasket}
+          onToggleFavoriteBasket={toggleFavoriteInBasket}
           onGoDiscover={() => (activeTab = 'discover')}
         />
       {:else if activeTab === 'api'}
@@ -1077,9 +1098,11 @@
     {config}
     {profiles}
     isFavorite={selectedModel ? favoriteIds.has(selectedModel.id) : false}
+    isInBasket={selectedModel ? basketModelIds.has(selectedModel.id) : false}
     onClose={() => (selectedModel = null)}
     onToggleFavorite={toggleFavorite}
     onAddToBasket={addModelToBasket}
+    onRemoveFromBasket={removeModelFromBasket}
   />
 
   <!-- Print Basket Slide-Over Drawer -->

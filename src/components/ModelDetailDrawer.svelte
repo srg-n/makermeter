@@ -20,9 +20,11 @@
     config: CostConfig;
     profiles: FilamentProfile[];
     isFavorite: boolean;
+    isInBasket: boolean;
     onClose: () => void;
     onToggleFavorite: (model: MakerModel, profile?: ModelPrintProfile) => void;
     onAddToBasket: (model: MakerModel, profile: ModelPrintProfile | null, quantity: number) => void;
+    onRemoveFromBasket: (modelId: number) => void;
   }
 
   let {
@@ -30,9 +32,11 @@
     config,
     profiles,
     isFavorite,
+    isInBasket,
     onClose,
     onToggleFavorite,
     onAddToBasket,
+    onRemoveFromBasket,
   }: Props = $props();
 
   let fullModel = $state<MakerModel | null>(null);
@@ -41,7 +45,6 @@
   let activeImageIdx = $state(0);
   let quantity = $state(1);
   let imgFailed = $state(false);
-  let addedToast = $state(false);
 
   $effect(() => {
     if (!model) {
@@ -171,11 +174,13 @@
     activeModel?.summary ? tokenizeLinks(activeModel.summary) : []
   );
 
-  function handleAddBasket() {
+  function handleBasketAction() {
     if (!activeModel) return;
-    onAddToBasket(activeModel, selectedProfile, quantity);
-    addedToast = true;
-    setTimeout(() => (addedToast = false), 1400);
+    if (isInBasket) {
+      onRemoveFromBasket(activeModel.id);
+    } else {
+      onAddToBasket(activeModel, selectedProfile, quantity);
+    }
   }
 </script>
 
@@ -571,11 +576,15 @@
 
         <button
           type="button"
-          onclick={handleAddBasket}
-          class="min-h-[44px] px-5 py-2 rounded-lg bg-[#00AE42] hover:bg-[#00C24A] text-black text-sm font-semibold transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+          onclick={handleBasketAction}
+          aria-pressed={isInBasket}
+          title={isInBasket ? 'Sepetten çıkarmak için tıklayın' : 'Baskı sepetine ekle'}
+          class="min-h-[44px] px-5 py-2 rounded-lg text-sm font-semibold transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer {isInBasket
+            ? 'border border-[#00AE42] bg-[#00AE42]/15 hover:bg-red-500/15 hover:border-red-500/50 hover:text-red-300 text-[#00AE42]'
+            : 'bg-[#00AE42] hover:bg-[#00C24A] text-black'}"
         >
-          <Icon name={addedToast ? 'check' : 'shopping-bag'} size={16} />
-          <span>{addedToast ? 'Sepete Eklendi' : 'Baskı Sepetine Ekle'}</span>
+          <Icon name={isInBasket ? 'check' : 'shopping-bag'} size={16} />
+          <span>{isInBasket ? 'Sepette · Çıkar' : 'Baskı Sepetine Ekle'}</span>
         </button>
       </div>
     </div>

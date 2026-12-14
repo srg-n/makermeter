@@ -15,9 +15,10 @@
     config: CostConfig;
     profiles: FilamentProfile[];
     isFavorite: boolean;
+    isInBasket: boolean;
     onOpenDetail: (model: MakerModel) => void;
     onToggleFavorite: (model: MakerModel) => void;
-    onAddToBasket: (model: MakerModel) => void;
+    onToggleBasket: (model: MakerModel) => void;
   }
 
   let {
@@ -25,14 +26,14 @@
     config,
     profiles,
     isFavorite,
+    isInBasket,
     onOpenDetail,
     onToggleFavorite,
-    onAddToBasket,
+    onToggleBasket,
   }: Props = $props();
 
   let activeImgIdx = $state(0);
   let imgFailed = $state(false);
-  let addedFeedback = $state(false);
 
   const galleryImages = $derived(
     model.gallery && model.gallery.length > 0
@@ -66,11 +67,7 @@
 
   function handleBasketClick(e: MouseEvent) {
     e.stopPropagation();
-    onAddToBasket(model);
-    addedFeedback = true;
-    setTimeout(() => {
-      addedFeedback = false;
-    }, 1200);
+    onToggleBasket(model);
   }
 
   function handleFavClick(e: MouseEvent) {
@@ -80,7 +77,9 @@
 </script>
 
 <article
-  class="group flex flex-col bg-[#0A0B0D] border border-[#1E2229] hover:border-[#2B313B] rounded-xl overflow-hidden transition-colors"
+  class="group flex flex-col bg-[#0A0B0D] border rounded-xl overflow-hidden transition-colors {isInBasket
+    ? 'border-[#00AE42]/50 hover:border-[#00AE42]/80'
+    : 'border-[#1E2229] hover:border-[#2B313B]'}"
 >
   <!-- Cover Media Slot (4:3) -->
   <div
@@ -247,12 +246,14 @@
       <button
         type="button"
         onclick={handleBasketClick}
-        class="min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer {addedFeedback
-          ? 'border-[#00AE42] bg-[#00AE42] text-black font-semibold'
-          : 'border-[#1E2229] bg-[#111317] hover:border-[#00AE42]/60 text-[#F3F5F7]'}"
+        aria-pressed={isInBasket}
+        title={isInBasket ? 'Sepetten çıkarmak için tıklayın' : 'Baskı sepetine ekle'}
+        class="min-h-[40px] px-3 py-1.5 rounded-lg border text-xs transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer {isInBasket
+          ? 'border-[#00AE42] bg-[#00AE42] hover:bg-[#00C24A] text-black font-semibold'
+          : 'border-[#1E2229] bg-[#111317] hover:border-[#00AE42]/60 text-[#F3F5F7] font-medium'}"
       >
-        <Icon name={addedFeedback ? 'check' : 'plus'} size={14} />
-        <span>{addedFeedback ? 'Eklendi' : 'Sepete'}</span>
+        <Icon name={isInBasket ? 'check' : 'plus'} size={14} />
+        <span>{isInBasket ? 'Sepette' : 'Sepete'}</span>
       </button>
     </div>
   </div>
