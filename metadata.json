@@ -1,0 +1,6 @@
+{
+  "name": "MakerMetre",
+  "description": "MakerWorld 3D model arama, gerçek filament gramajı ve yapılandırılabilir tam baskı maliyeti (TL/USD/EUR) hesaplama atölyesi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

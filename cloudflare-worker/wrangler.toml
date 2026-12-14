@@ -1,0 +1,7 @@
+name = "makermetre-worker"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# Opsiyonel X-Proxy-Secret koruması için terminalden şifre tanımlayın:
+# npx wrangler secret put PROXY_SECRET
+# veya Cloudflare Dashboard -> Workers & Pages -> Settings -> Variables and Secrets -> PROXY_SECRET ekleyin.
